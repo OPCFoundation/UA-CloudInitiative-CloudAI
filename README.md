@@ -19,7 +19,9 @@ Built with **.NET 10** and the official
 
 ## Table of Contents
 
+- [How It Works](#how-it-works)
 - [Tools](#tools)
+- [Usage](#usage)
 - [Quick Start](#quick-start)
   - [Run with Docker](#run-with-docker)
   - [Run from source](#run-from-source)
@@ -31,7 +33,52 @@ Built with **.NET 10** and the official
   - [Raw curl](#raw-curl)
 - [Deploying to Kubernetes](#deploying-to-kubernetes)
 - [Security](#security)
+- [STRIDE Threat Model](#stride-threat-model)
 - [Troubleshooting](#troubleshooting)
+
+---
+
+## How It Works
+
+```
++-------------------+   MCP (Streamable HTTP or stdio)   +--------------------+
+|  AI client / agent| ---------------------------------> |    UA-CloudAI      |
+|  (Claude, VS Code,|   Basic auth (+ TLS)               |  MCP server (.NET) |
+|   Inspector, ...) | <--------------------------------- |                    |
++-------------------+        JSON tool results           +---------+----------+
+                                                                   |  Basic auth (+ TLS)
+                                              +--------------------+--------------------+
+                                              v                                         v
+                                  +-----------------------+             +-----------------------------+
+                                  |  I3X (i3x4influx)     |             | OPC UA Web API              |
+                                  |  semantic ISA-95 graph|             | (UA Cloud Action)           |
+                                  +-----------+-----------+             +--------------+--------------+
+                                              \_______________ same telemetry ________/
+```
+
+1. A client connects to `/mcp` (HTTP) or launches the binary (stdio) and lists the tools.
+2. Each tool call is translated by a typed client ([`Clients/I3XClient.cs`](./Clients/I3XClient.cs)
+   or [`Clients/OpcUaWebApiClient.cs`](./Clients/OpcUaWebApiClient.cs)) into a REST request
+   against the matching backend, carrying the configured backend credentials.
+3. The JSON response is returned to the model. Arrays are capped at `MCP_MAX_RESULTS`
+   items ([`Tools/ToolResult.cs`](./Tools/ToolResult.cs)) and the result notes how many were
+   omitted, so a large plant cannot flood the model's context window.
+4. Failures (unreachable backend, bad input, HTTP errors) are returned as plain-language
+   guidance instead of exceptions, so the model can correct itself and retry.
+
+The server is stateless and **read-only**: it never writes values, calls methods or alters
+the plant.
+
+### Project layout
+
+| Path | Responsibility |
+|---|---|
+| `Program.cs` | Host setup, transport selection (HTTP/stdio), TLS, `/health`, tool registration. |
+| `Configuration/ServerSettings.cs` | Reads and validates all environment variables. |
+| `Authentication/` | Inbound Basic auth for `/mcp` and outbound Basic auth handler for backend calls. |
+| `Clients/` | Typed HTTP clients for I3X and the OPC UA Web API. |
+| `Tools/` | MCP tool definitions, grouped as orientation, I3X and OPC UA. |
+| `deployment.yaml` | Kubernetes Deployment and Service for the `cloud` namespace. |
 
 ---
 
@@ -67,6 +114,46 @@ Fourteen tools in three groups.
 | `opcua_browse_nodes` | Flat list of every queryable tag. |
 | `opcua_read_values` | Current `DataValue` for one or more `NodeId`s. |
 | `opcua_read_history` | Raw historical values over a time range. |
+
+---
+
+## Usage
+
+### Choosing an interface
+
+| You want to... | Use |
+|---|---|
+| Understand plant structure (which stations belong to which line) | I3X |
+| Ask questions by asset ("temperature of station 3 on line A") | I3X |
+| Read a tag you already know the `NodeId` of | OPC UA Web API |
+| See every raw tag regardless of model | OPC UA Web API |
+
+### Typical call sequence
+
+1. `describe_available_data` — let the model learn both interfaces.
+2. `check_connectivity` — confirm both backends are reachable and credentials work.
+3. `i3x_browse_hierarchy` with `root=true` — find the enterprise/site roots.
+4. `i3x_get_related_objects` — walk down to the line, station and variables of interest.
+5. `i3x_read_current_values` or `i3x_read_history` — read data using the `elementId`s found.
+
+Or, for raw tags: `opcua_browse_nodes` → `opcua_read_values` / `opcua_read_history`.
+
+### Input conventions
+
+- **Identifiers** must be passed exactly as returned by an earlier call — `elementId` for I3X
+  tools, `nodeId` for OPC UA tools. They are not interchangeable.
+- **Times** are ISO-8601 UTC, e.g. `2026-09-02T08:00:00Z`. The start must precede the end.
+- **Result size** is capped by `MCP_MAX_RESULTS`; narrow queries (type filters, shorter time
+  ranges, `numValuesPerNode`) when a result reports truncation.
+- **`maxAge`** on `opcua_read_values` accepts a cached value up to that age in milliseconds;
+  `0` forces a fresh read.
+
+### Example prompts
+
+- *"What production lines exist and which stations does each contain?"*
+- *"Show the current energy consumption of every station on the assembly line."*
+- *"Plot the pressure of the packaging station between 08:00 and 09:00 UTC today."*
+- *"Which stations reported bad-quality values in the last hour?"*
 
 ---
 
@@ -318,6 +405,22 @@ The MCP endpoint is then at `http://<device-ip>:5001/mcp`.
 > ⚠️ This server is **read-only**: it browses and reads, and exposes no write, method-call or
 > actuation path. That is a deliberate boundary — an agent can analyse the plant but cannot
 > change it.
+
+---
+
+## STRIDE Threat Model
+
+Trust boundaries: **client ↔ MCP server** and **MCP server ↔ backends** (I3X, UA Cloud
+Action). The model driving the client is treated as untrusted input.
+
+| Threat | Example | Mitigation | Residual risk / recommendation |
+|---|---|---|---|
+| **S**poofing | An unauthorised caller invokes tools; a rogue host impersonates a backend. | Inbound Basic auth on `/mcp` with constant-time comparison; outbound credentials on every backend call; TLS server certificate; backend certificate validation (with optional pinned CA via `BACKEND_CA_CERT_PATH`). | Anonymous if `MCP_USERNAME`/`MCP_PASSWORD` unset — always set them for network deployments. Never use `ALLOW_UNTRUSTED_BACKEND_CERTS` in production. |
+| **T**ampering | Requests or results modified in transit; tampering with plant data via the agent. | TLS on both hops; server exposes no write/method-call tools; inputs (ids, timestamps) validated before forwarding. | Without TLS, traffic can be altered. Data integrity at source remains the backends' responsibility. |
+Standard ASP.NET Core logging (raise the log level to capture request details); the shared credential identifies the client class.
+| **I**nformation disclosure | Credentials sniffed; plant telemetry leaked to unauthorised parties or to the model provider. | TLS; credentials supplied via environment/Kubernetes Secrets, never in source; `/health` returns no data; errors returned as guidance without stack traces or secrets. | Tool results are sent to the LLM — only connect models whose data handling is acceptable for your plant data. Basic auth over plain HTTP exposes credentials. |
+| **D**enial of service | Huge queries or floods exhaust the server, backends or the model's context. | `MCP_MAX_RESULTS` caps result sizes; `HTTP_TIMEOUT_SECONDS` bounds downstream calls; history reads cap values per node; Kubernetes probes restart unhealthy pods. | No built-in rate limiting — place an ingress or API gateway with rate limits in front for exposed deployments. |
+| **E**levation of privilege | An agent (e.g. via prompt injection in data) escalates from reading to controlling the plant. | Strictly read-only tool surface — no write, method-call or actuation path; backend credentials should be read-only accounts; container runs as non-root. | Grant the backend account least privilege. Treat any future write-capable tool as a new threat boundary requiring human-in-the-loop approval. |
 
 ---
 
