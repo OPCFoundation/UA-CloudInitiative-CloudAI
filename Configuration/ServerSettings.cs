@@ -41,6 +41,25 @@ namespace Opc.Ua.Cloud.AI.Configuration
         public string? OpcUaWebApiPassword { get; init; }
 
         // -----------------------------------------------------------------
+        // Downstream: Neo4j graph database
+        // -----------------------------------------------------------------
+
+        public string Neo4jBaseUrl { get; init; } = "http://neo4j.cloud.svc.cluster.local:7474";
+
+        public string Neo4jDatabase { get; init; } = "neo4j";
+
+        public string Neo4jUsername { get; init; } = "neo4j";
+
+        public string? Neo4jPassword { get; init; }
+
+        /// <summary>
+        /// How long a single graph query may run before it is stopped. Shorter than
+        /// <see cref="HttpTimeoutSeconds"/> because the queries are written by a language model
+        /// and an unlucky one could otherwise keep the database busy for a long time.
+        /// </summary>
+        public int Neo4jQueryTimeoutSeconds { get; init; } = 30;
+
+        // -----------------------------------------------------------------
         // Inbound: clients authenticating TO this MCP server
         // -----------------------------------------------------------------
 
@@ -87,8 +106,8 @@ namespace Opc.Ua.Cloud.AI.Configuration
         // -----------------------------------------------------------------
 
         /// <summary>
-        /// When true, certificate validation for the downstream I3X and OPC UA Web API calls
-        /// is skipped.
+        /// When true, certificate validation for the downstream I3X, OPC UA Web API and Neo4j
+        /// calls is skipped.
         ///
         /// This exists because the reference solution issues its own certificates, which a
         /// container will not trust by default. It disables protection against an active
@@ -132,6 +151,13 @@ namespace Opc.Ua.Cloud.AI.Configuration
                 OpcUaWebApiBaseUrl = Get("OPCUA_WEBAPI_BASE_URL", "http://ua-cloudaction.cloud.svc.cluster.local:8082")!.TrimEnd('/'),
                 OpcUaWebApiUsername = Get("OPCUA_WEBAPI_USERNAME", Get("IOT_USERNAME", null)),
                 OpcUaWebApiPassword = Get("OPCUA_WEBAPI_PASSWORD", Get("IOT_PASSWORD", null)),
+
+                Neo4jBaseUrl = Get("NEO4J_BASE_URL", "http://neo4j.cloud.svc.cluster.local:7474")!.TrimEnd('/'),
+                Neo4jDatabase = Get("NEO4J_DATABASE", "neo4j")!,
+                // No fallback to IOT_USERNAME: the first user of a Neo4j server is always "neo4j".
+                Neo4jUsername = Get("NEO4J_USERNAME", "neo4j")!,
+                Neo4jPassword = Get("NEO4J_PASSWORD", Get("IOT_PASSWORD", null)),
+                Neo4jQueryTimeoutSeconds = GetInt("NEO4J_QUERY_TIMEOUT_SECONDS", 30),
 
                 McpUsername = Get("MCP_USERNAME", null),
                 McpPassword = Get("MCP_PASSWORD", null),

@@ -10,7 +10,8 @@ namespace Opc.Ua.Cloud.AI.Tools
     /// Orientation tools.
     ///
     /// This server fronts two APIs that can both answer "what is the temperature of station X",
-    /// which is exactly the situation in which a model picks arbitrarily and then gets stuck.
+    /// which is exactly the situation in which a model picks arbitrarily and then gets stuck,
+    /// plus a graph database that explains the data but holds none of the values.
     /// These tools exist to make the choice explicit and to give a single call that proves
     /// end-to-end connectivity before any real work starts.
     /// </summary>
@@ -19,18 +20,20 @@ namespace Opc.Ua.Cloud.AI.Tools
     {
         private readonly I3XClient _i3x;
         private readonly OpcUaWebApiClient _opcua;
+        private readonly Neo4jClient _neo4j;
         private readonly ServerSettings _settings;
 
-        public OrientationTools(I3XClient i3x, OpcUaWebApiClient opcua, ServerSettings settings)
+        public OrientationTools(I3XClient i3x, OpcUaWebApiClient opcua, Neo4jClient neo4j, ServerSettings settings)
         {
             _i3x = i3x;
             _opcua = opcua;
+            _neo4j = neo4j;
             _settings = settings;
         }
 
         [McpServerTool(Name = "describe_available_data")]
         [Description(
-            "READ THIS FIRST when you are new to this plant. Explains the two data interfaces this " +
+            "READ THIS FIRST when you are new to this plant. Explains the three data interfaces this " +
             "server exposes, which one to use for which kind of question, and the usual sequence of " +
             "calls. Costs nothing and makes every later call more likely to succeed.")]
         public string DescribeAvailableData()
@@ -38,8 +41,9 @@ namespace Opc.Ua.Cloud.AI.Tools
             var guide = new
             {
                 summary =
-                    "This server exposes one industrial plant through two complementary APIs. " +
-                    "They read the same underlying telemetry, but they present it differently.",
+                    "This server exposes one industrial plant through three complementary interfaces. " +
+                    "I3X and the OPC UA Web API read the same underlying telemetry, but they present it " +
+                    "differently. Neo4j holds no telemetry; it explains what the data means and how it is connected.",
 
                 interfaces = new object[]
                 {
@@ -61,20 +65,32 @@ namespace Opc.Ua.Cloud.AI.Tools
                             "You want the exhaustive flat tag list, or you already hold an OPC UA NodeId. " +
                             "There is no hierarchy here - it is the unstructured view.",
                         identifier = "nodeId"
+                    },
+                    new
+                    {
+                        name = "Neo4j (knowledge graph)",
+                        tools = new[] { "neo4j_describe_equipment", "neo4j_search", "neo4j_get_schema", "neo4j_query" },
+                        useWhen =
+                            "You care about CONTEXT: what kind of machine a station is, which OPC UA type or ISA-95 " +
+                            "concept is behind it, what stations have in common, or you know a name and need the ids " +
+                            "for the other two interfaces. Never the place to look for current or historical values.",
+                        identifier = "path (equipment) or key"
                     }
                 },
 
                 identifiersAreNotInterchangeable =
                     "An I3X 'elementId' and an OPC UA 'nodeId' are different identifier spaces. Do not pass " +
-                    "one where the other is expected; discover ids with the browse tool of the same family.",
+                    "one where the other is expected; discover ids with the browse tool of the same family, or " +
+                    "take both from neo4j_describe_equipment, which returns them as 'i3xElementId' and 'opcUaNodeId'.",
 
                 suggestedSequence = new[]
                 {
                     "1. call describe_available_data (this tool)",
-                    "2. call check_connectivity to confirm both backends are reachable",
+                    "2. call check_connectivity to confirm the backends are reachable",
                     "3. call i3x_browse_hierarchy with root=true to see the top of the plant",
                     "4. call i3x_get_related_objects on an elementId to walk down to stations and variables",
-                    "5. call i3x_read_current_values or i3x_read_history on the variables you found"
+                    "5. call i3x_read_current_values or i3x_read_history on the variables you found",
+                    "Shortcut for 3 and 4 when you already know the name of a station or line: neo4j_describe_equipment"
                 },
 
                 gotchas = new[]
@@ -90,7 +106,7 @@ namespace Opc.Ua.Cloud.AI.Tools
 
         [McpServerTool(Name = "check_connectivity")]
         [Description(
-            "Checks whether this server can actually reach both backends, and reports each one " +
+            "Checks whether this server can actually reach its three backends, and reports each one " +
             "separately with the configured URL. Call this when a data tool fails, to find out " +
             "whether the problem is connectivity, credentials, or the query itself.")]
         public async Task<string> CheckConnectivityAsync(CancellationToken cancellationToken)
@@ -131,10 +147,31 @@ namespace Opc.Ua.Cloud.AI.Tools
                 opcuaStatus = "unreachable: " + ex.Message;
             }
 
+            string neo4jStatus;
+            try
+            {
+                Neo4jResult result = await _neo4j.QueryAsync("MATCH (n) RETURN count(n) AS nodes", null, cancellationToken).ConfigureAwait(false);
+                neo4jStatus = "reachable (" + result.Rows[0]["nodes"] + " nodes)";
+            }
+            catch (Neo4jRequestException ex)
+            {
+                neo4jStatus = "responded with HTTP " + ex.StatusCode +
+                              (ex.StatusCode == 401 ? " - credentials rejected" : " - " + ex.Message);
+            }
+            catch (JsonException)
+            {
+                neo4jStatus = "answered, but not like the Neo4j Query API - check NEO4J_BASE_URL";
+            }
+            catch (Exception ex)
+            {
+                neo4jStatus = "unreachable: " + ex.Message;
+            }
+
             var status = new
             {
                 i3x = new { url = _settings.I3XBaseUrl, status = i3xStatus },
-                opcUaWebApi = new { url = _settings.OpcUaWebApiBaseUrl, status = opcuaStatus }
+                opcUaWebApi = new { url = _settings.OpcUaWebApiBaseUrl, status = opcuaStatus },
+                neo4j = new { url = _settings.Neo4jBaseUrl, status = neo4jStatus }
             };
 
             return JsonSerializer.Serialize(status, new JsonSerializerOptions { WriteIndented = false });

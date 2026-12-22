@@ -1,9 +1,9 @@
-# UA-CloudAI - MCP server over the I3X API and UA Cloud Action's OPC UA Web API.
+# UA-CloudAI - MCP server over the I3X API, UA Cloud Action's OPC UA Web API and Neo4j.
 #
 # Multi-stage build. The runtime image is the ASP.NET Core one rather than the plain
 # runtime because the server hosts an HTTP (Streamable HTTP) MCP transport.
 
-FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS base
+FROM mcr.microsoft.com/dotnet/aspnet:11.0 AS base
 WORKDIR /app
 # 5000 when serving plain HTTP, 5443 for the HTTPS example in the README.
 EXPOSE 5000
@@ -12,7 +12,7 @@ EXPOSE 5443
 # Run as a non-root user. The MCP server needs no write access to its own filesystem.
 USER $APP_UID
 
-FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
+FROM mcr.microsoft.com/dotnet/sdk:11.0 AS build
 ARG BUILD_CONFIGURATION=Release
 WORKDIR /src
 COPY ["UA-CloudAI.csproj", "./"]

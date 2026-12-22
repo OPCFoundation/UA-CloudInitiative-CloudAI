@@ -43,12 +43,23 @@ static void AddCommonServices(IServiceCollection services, ServerSettings settin
 	.ConfigurePrimaryHttpMessageHandler(() => CreateBackendHandler(settings))
 	.AddHttpMessageHandler(() => new BasicAuthHandler(settings.OpcUaWebApiUsername, settings.OpcUaWebApiPassword));
 
+	services.AddHttpClient(Neo4jClient.HttpClientName, client =>
+	{
+		client.BaseAddress = new Uri(settings.Neo4jBaseUrl + "/");
+		// Neo4jClient applies its own timeout, because it also has to stop the query then.
+		client.Timeout = Timeout.InfiniteTimeSpan;
+		client.MaxResponseContentBufferSize = Neo4jClient.MaxResponseBytes;
+	})
+	.ConfigurePrimaryHttpMessageHandler(() => CreateBackendHandler(settings))
+	.AddHttpMessageHandler(() => new BasicAuthHandler(settings.Neo4jUsername, settings.Neo4jPassword));
+
 	services.AddSingleton<I3XClient>();
 	services.AddSingleton<OpcUaWebApiClient>();
+	services.AddSingleton<Neo4jClient>();
 }
 
 /// <summary>
-/// Builds the outbound handler used for both backends, applying whatever certificate trust
+/// Builds the outbound handler used for all backends, applying whatever certificate trust
 /// has been configured.
 ///
 /// Default behaviour is ordinary system-root validation. The two overrides exist because the
@@ -203,6 +214,7 @@ static async Task RunHttpAsync(ServerSettings settings, string[] args)
 
 	startupLogger.LogInformation("I3X backend:            {Url}", settings.I3XBaseUrl);
 	startupLogger.LogInformation("OPC UA Web API backend: {Url}", settings.OpcUaWebApiBaseUrl);
+	startupLogger.LogInformation("Neo4j backend:          {Url}", settings.Neo4jBaseUrl);
 	startupLogger.LogInformation("MCP endpoint:           {Scheme}://0.0.0.0:{Port}/mcp", settings.Scheme, settings.Port);
 
 	// Mapped before the auth middleware so Kubernetes probes can reach it without

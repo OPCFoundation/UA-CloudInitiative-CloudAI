@@ -1,4 +1,7 @@
+using System.Text;
+using System.Text.Encodings.Web;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 
 namespace Opc.Ua.Cloud.AI.Tools
 {
@@ -15,10 +18,61 @@ namespace Opc.Ua.Cloud.AI.Tools
     /// </summary>
     internal static class ToolResult
     {
+        /// <summary>Roughly 15,000 tokens.</summary>
+        private const int MaxRowCharacters = 60_000;
+
         private static readonly JsonSerializerOptions Options = new()
         {
-            WriteIndented = false
+            WriteIndented = false,
+
+            // The default encoder protects HTML pages. Here it would only turn "->" in a Cypher
+            // pattern into "-\u003E".
+            Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
         };
+
+        public static string Json(object value)
+        {
+            return JsonSerializer.Serialize(value, Options);
+        }
+
+        /// <summary>
+        /// Serializes query rows. Limits both their number and their total size, because a single
+        /// row can already contain a large list or a whole path.
+        /// </summary>
+        /// <param name="moreAvailable">True when the query itself already left out rows.</param>
+        public static string RowsCapped(IReadOnlyList<JsonObject> rows, IReadOnlyList<string> notes, int maxItems, bool moreAvailable = false)
+        {
+            StringBuilder items = new();
+            int returned = 0;
+            foreach (JsonObject row in rows.Take(maxItems))
+            {
+                string json = row.ToJsonString(Options);
+                if (items.Length + json.Length > MaxRowCharacters)
+                {
+                    break;
+                }
+
+                items.Append(returned == 0 ? string.Empty : ",").Append(json);
+                returned++;
+            }
+
+            string total = moreAvailable ? $"more than {rows.Count}" : rows.Count.ToString();
+            bool truncated = moreAvailable || (returned < rows.Count);
+            List<string> allNotes = [.. notes];
+            if ((returned == 0) && (rows.Count > 0) && (maxItems > 0))
+            {
+                allNotes.Insert(0, "The first row alone is too large to return. Return individual properties instead of whole nodes or paths, and avoid collect() over many nodes.");
+            }
+            else if (truncated)
+            {
+                allNotes.Insert(0, $"Only the first {returned} of {total} rows are shown. Narrow the query, or return fewer properties, to see the rest.");
+            }
+
+            return $"{{\"truncated\":{(truncated ? "true" : "false")},\"returned\":{returned}," +
+                   (moreAvailable ? string.Empty : $"\"total\":{total},") +
+                   (allNotes.Count > 0 ? $"\"notes\":{Json(allNotes)}," : string.Empty) +
+                   $"\"rows\":[{items}]}}";
+        }
 
         public static string Json(JsonElement element)
         {

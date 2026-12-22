@@ -2,9 +2,10 @@
 # UA-CloudAI - MCP (Model Context Protocol) server exposing the plant to agentic
 # AI applications.
 #
-# It fronts TWO APIs that already exist in the reference solution:
-#   - the I3X server (i3x4influx) for the semantic ISA-95 graph, and
-#   - UA Cloud Action's OPC UA Web API for the raw address space.
+# It fronts three interfaces that already exist in the reference solution:
+#   - the I3X server (i3x4influx) for the semantic ISA-95 graph,
+#   - UA Cloud Action's OPC UA Web API for the raw address space, and
+#   - Neo4j for the knowledge graph (optional).
 #
 # Apply this alongside cloud.yaml, with the same envsubst variable list:
 #   envsubst '${IOT_USERNAME} ${IOT_PASSWORD}' < deployment.yaml | kubectl apply -f -
@@ -45,8 +46,14 @@ spec:
             - name: OPCUA_WEBAPI_BASE_URL
               value: "http://ua-cloudaction.cloud.svc.cluster.local:8082"
 
-            # Both downstream APIs use the shared demo credentials. Setting
-            # IOT_USERNAME / IOT_PASSWORD covers both; use the per-backend
+            # --- downstream: Neo4j knowledge graph ---
+            # The user is "neo4j" and the password is IOT_PASSWORD, unless
+            # NEO4J_USERNAME / NEO4J_PASSWORD are set.
+            - name: NEO4J_BASE_URL
+              value: "http://neo4j.cloud.svc.cluster.local:7474"
+
+            # The downstream APIs use the shared demo credentials. Setting
+            # IOT_USERNAME / IOT_PASSWORD covers them; use the per-backend
             # variables (I3X_USERNAME, OPCUA_WEBAPI_USERNAME, ...) to split them.
             - name: IOT_USERNAME
               value: "${IOT_USERNAME}"
